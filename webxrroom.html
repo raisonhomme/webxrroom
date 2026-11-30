@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebXR 3D-Ausstellungsraum</title>
+    <!-- Tailwind CSS für das moderne UI-Overlay -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Inter', sans-serif;
+            background-color: #0f172a;
+            user-select: none;
+        }
+        #canvas-container {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+        /* Styling-Anpassung für den Three.js VRButton */
+        #VRButton {
+            bottom: 24px !important;
+            padding: 14px 28px !important;
+            border-radius: 9999px !important;
+            background: linear-gradient(135deg, #3b82f6 0%, #2563eb 100%) !important;
+            border: 1px solid rgba(255, 255, 255, 0.25) !important;
+            color: #ffffff !important;
+            font-family: 'Inter', sans-serif !important;
+            font-weight: 600 !important;
+            font-size: 14px !important;
+            letter-spacing: 0.05em !important;
+            box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.5) !important;
+            transition: transform 0.2s ease, box-shadow 0.2s ease !important;
+            opacity: 1 !important;
+            z-index: 50 !important;
+        }
+        #VRButton:hover {
+            transform: translateY(-2px) !important;
+            box-shadow: 0 14px 30px -5px rgba(37, 99, 235, 0.7) !important;
+        }
+    </style>
+
+    <!-- Importmap für zuverlässiges Laden von Three.js und Addons über esm.sh -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://esm.sh/three@0.169.0",
+            "three/addons/": "https://esm.sh/three@0.169.0/examples/jsm/"
+        }
+    }
+    </script>
+</head>
+<body>
+
+    <!-- 3D-Canvas Container -->
+    <div id="canvas-container"></div>
+
+    <!-- HUD / Info-Overlay für Desktop-Nutzer -->
+    <div id="ui-overlay" class="fixed top-4 left-4 right-4 sm:right-auto sm:max-w-sm bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-slate-100 p-4 rounded-2xl shadow-2xl z-40 transition-opacity duration-300">
+        <div class="flex items-center justify-between mb-2">
+            <div class="flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                <h1 class="text-base font-bold tracking-tight text-white">WebXR Galerie</h1>
+            </div>
+            <button id="toggle-ui-btn" class="text-xs text-slate-400 hover:text-white px-2 py-1 rounded-lg bg-slate-800/70 transition">
+                Ausblenden
+            </button>
+        </div>
+        <p class="text-xs text-slate-300 leading-relaxed mb-3">
+            Begehbarer 3D-Raum mit geometrischen Skulpturen, Echtzeit-Schatten und WebXR-Unterstützung.
+        </p>
+        <div class="space-y-1.5 text-xs text-slate-300 border-t border-slate-700/60 pt-2.5">
+            <div class="flex justify-between">
+                <span class="text-slate-400">Kamera drehen:</span>
+                <span class="font-medium text-slate-100">Linke Maustaste / Touch</span>
+            </div>
+            <div class="flex justify-between">
+                <span class="text-slate-400">Bewegen:</span>
+                <span class="font-medium text-slate-100">W A S D / Pfeiltasten</span>
+            </div>
+            <div class="flex justify-between">
+                <span class="text-slate-400">VR-Modus:</span>
+                <span class="font-medium text-blue-400">Button unten klicken</span>
+            </div>
+        </div>
+        <div id="status-message" class="mt-3 text-[11px] text-amber-300 hidden bg-amber-950/50 border border-amber-800/50 rounded-lg p-2"></div>
+    </div>
+
+    <!-- Kleiner Button zum Wiedereinblenden des Overlays -->
+    <button id="show-ui-btn" class="hidden fixed top-4 left-4 bg-slate-900/80 backdrop-blur-md border border-slate-700/60 text-slate-200 text-xs font-medium px-3.5 py-2 rounded-xl shadow-lg z-40 hover:bg-slate-800 transition">
+        Steuerung anzeigen
+    </button>
+
+    <!-- Hauptskript als ES-Modul -->
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+        import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+        // Globale Variablen für Szene, Kamera, Renderer und Animation
+        let scene, camera, renderer, controls;
+        let clock = new THREE.Clock();
+        const animatedObjects = [];
+        const interactiveMeshes = [];
+        const controllers = [];
+        const controllerGrips = [];
+
+        // Tastatur-Status für Desktop-Bewegung (WASD / Pfeiltasten)
+        const moveState = {
+            forward: false,
+            backward: false,
+            left: false,
+            right: false
+        };
+
+        /**
+         * Erzeugt eine prozedurale Boden-Textur (Schachbrett / Fliesenmuster mit Fugen)
+         * ohne externe Bild-URLs zu benötigen.
+         */
+        function createProceduralFloorTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 512;
+            canvas.height = 512;
+            const ctx = canvas.getContext('2d');
+
+            // Grundfarbe der Fliesen
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(0, 0, 512, 512);
+
+            // Dezentes Schachbrett-Muster
+            ctx.fillStyle = '#263349';
+            ctx.fillRect(0, 0, 256, 256);
+            ctx.fillRect(256, 256, 256, 256);
+
+            // Feine Fugenlinien
+            ctx.strokeStyle = '#0f172a';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(0, 0, 256, 256);
+            ctx.strokeRect(256, 0, 256, 256);
+            ctx.strokeRect(0, 256, 256, 256);
+            ctx.strokeRect(256, 256, 256, 256);
+
+            // Subtile Oberflächenstruktur (Rauschen)
+            for (let i = 0; i < 4000; i++) {
+                const x = Math.random() * 512;
+                const y = Math.random() * 512;
+                ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.03)';
+                ctx.fillRect(x, y, 2, 2);
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            texture.wrapS = THREE.RepeatWrapping;
+            texture.wrapT = THREE.RepeatWrapping;
+            texture.repeat.set(12, 12);
+            texture.colorSpace = THREE.SRGBColorSpace;
+            return texture;
+        }
+
+        /**
+         * Erzeugt eine prozedurale Wand-/Podest-Textur für realistische Oberflächenstruktur
+         */
+        function createNoiseBumpTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 256;
+            canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#808080';
+            ctx.fillRect(0, 0, 256, 256);
+
+            for (let i = 0; i < 6000; i++) {
+                const v = 115 + Math.floor(Math.random() * 25);
+                ctx.fillStyle = `rgb(${v},${v},${v})`;
+                ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+            }
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(4, 4);
+            return tex;
+        }
+
+        /**
+         * Initialisiert die gesamte 3D-Szene, Beleuchtung, Architektur und Objekte
+         */
+        function init() {
+            try {
+                const container = document.getElementById('canvas-container');
+
+                // 1. Szene erstellen
+                scene = new THREE.Scene();
+                scene.background = new THREE.Color(0x0b1120);
+                scene.fog = new THREE.FogExp2(0x0b1120, 0.032);
+
+                // 2. Kamera konfigurieren (Augenhöhe ca. 1.6m)
+                camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 100);
+                camera.position.set(0, 1.65, 5.2);
+
+                // 3. WebGL-Renderer mit WebXR & Schattenwurf aktivieren
+                renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+                renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                renderer.setSize(window.innerWidth, window.innerHeight);
+                renderer.shadowMap.enabled = true;
+                renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+                renderer.toneMapping = THREE.ACESFilmicToneMapping;
+                renderer.toneMappingExposure = 1.15;
+                renderer.xr.enabled = true; // WebXR aktivieren
+                container.appendChild(renderer.domElement);
+
+                // 4. WebXR 'Enter VR' Button hinzufügen
+                const vrButton = VRButton.createButton(renderer);
+                document.body.appendChild(vrButton);
+
+                // 5. OrbitControls für Desktop-Navigation
+                controls = new OrbitControls(camera, renderer.domElement);
+                controls.target.set(0, 1.3, 0);
+                controls.enableDamping = true;
+                controls.dampingFactor = 0.06;
+                controls.maxPolarAngle = Math.PI / 2 - 0.03; // Verhindert Blick unter den Boden
+                controls.minDistance = 1.0;
+                controls.maxDistance = 11.0;
+                controls.update();
+
+                // 6. Raumarchitektur, Beleuchtung, Exponate und VR-Controller aufbauen
+                setupLighting();
+                buildRoomEnvironment();
+                buildExhibits();
+                setupVRControllers();
+                setupEventListeners();
+
+                // 7. Render-Loop starten (kompatibel mit WebXR)
+                renderer.setAnimationLoop(animate);
+
+            } catch (error) {
+                console.error('Fehler bei der Initialisierung der WebXR-Szene:', error);
+                showStatus('Fehler beim Starten der 3D-Ansicht: ' + error.message);
+            }
+        }
+
+        /**
+         * Stimmungsvolle Beleuchtung mit weichen Schatten und Akzentlichtern
+         */
+        function setupLighting() {
+            // Grundhelligkeit (Hemisphere Light: kühles Himmelslicht, warmer Bodenreflex)
+            const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.75);
+            hemiLight.position.set(0, 8, 0);
+            scene.add(hemiLight);
+
+            // Hauptlichtquelle von oben mit Schattenwurf
+            const dirLight = new THREE.DirectionalLight(0xfff7ed, 1.6);
+            dirLight.position.set(4, 7.5, 4);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            dirLight.shadow.camera.near = 0.5;
+            dirLight.shadow.camera.far = 25;
+            const d = 8;
+            dirLight.shadow.camera.left = -d;
+            dirLight.shadow.camera.right = d;
+            dirLight.shadow.camera.top = d;
+            dirLight.shadow.camera.bottom = -d;
+            dirLight.shadow.bias = -0.0005;
+            scene.add(dirLight);
+
+            // Dezentes blaues Akzentlicht im Hintergrund
+            const backLight = new THREE.PointLight(0x38bdf8, 2.5, 14);
+            backLight.position.set(0, 3.2, -5.5);
+            scene.add(backLight);
+
+            // Warmes Seitenlicht für schöne Glanzlichter auf den Skulpturen
+            const warmAccent = new THREE.PointLight(0xf59e0b, 1.8, 12);
+            warmAccent.position.set(-5, 2.8, 2);
+            scene.add(warmAccent);
+        }
+
+        /**
+         * Erstellt den begehbaren Raum (Boden, Wände, Deckenrahmen, Lichtleisten)
+         */
+        function buildRoomEnvironment() {
+            const bumpTex = createNoiseBumpTexture();
+
+            // Strukturierter Boden (14m x 14m)
+            const floorGeo = new THREE.PlaneGeometry(14, 14);
+            const floorMat = new THREE.MeshStandardMaterial({
+                map: createProceduralFloorTexture(),
+                bumpMap: bumpTex,
+                bumpScale: 0.008,
+                roughness: 0.35,
+                metalness: 0.15
+            });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            floor.receiveShadow = true;
+            scene.add(floor);
+
+            // Dezentes Orientierungsraster auf dem Boden
+            const gridHelper = new THREE.GridHelper(14, 14, 0x3b82f6, 0x1e293b);
+            gridHelper.position.y = 0.002;
+            gridHelper.material.opacity = 0.25;
+            gridHelper.material.transparent = true;
+            scene.add(gridHelper);
+
+            // Raumwände (Architektonische Galerie-Wände)
+            const wallMat = new THREE.MeshStandardMaterial({
+                color: 0x1e293b,
+                bumpMap: bumpTex,
+                bumpScale: 0.005,
+                roughness: 0.85,
+                metalness: 0.05
+            });
+
+            const roomSize = 14;
+            const wallHeight = 4.5;
+
+            // Rückwand
+            const backWall = new THREE.Mesh(new THREE.BoxGeometry(roomSize, wallHeight, 0.3), wallMat);
+            backWall.position.set(0, wallHeight / 2, -roomSize / 2);
+            backWall.receiveShadow = true;
+            scene.add(backWall);
+
+            // Vorderwand (hinter dem Startpunkt)
+            const frontWall = new THREE.Mesh(new THREE.BoxGeometry(roomSize, wallHeight, 0.3), wallMat);
+            frontWall.position.set(0, wallHeight / 2, roomSize / 2);
+            frontWall.receiveShadow = true;
+            scene.add(frontWall);
+
+            // Linke Wand
+            const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, wallHeight, roomSize), wallMat);
+            leftWall.position.set(-roomSize / 2, wallHeight / 2, 0);
+            leftWall.receiveShadow = true;
+            scene.add(leftWall);
+
+            // Rechte Wand
+            const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, wallHeight, roomSize), wallMat);
+            rightWall.position.set(roomSize / 2, wallHeight / 2, 0);
+            rightWall.receiveShadow = true;
+            scene.add(rightWall);
+
+            // Leuchtende LED-Sockelleisten an den Wänden für moderne Tiefenwirkung
+            const neonMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+            const stripBack = new THREE.Mesh(new THREE.BoxGeometry(roomSize - 0.6, 0.04, 0.05), neonMat);
+            stripBack.position.set(0, 0.08, -roomSize / 2 + 0.18);
+            scene.add(stripBack);
+
+            const stripLeft = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, roomSize - 0.6), neonMat);
+            stripLeft.position.set(-roomSize / 2 + 0.18, 0.08, 0);
+            scene.add(stripLeft);
+
+            const stripRight = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, roomSize - 0.6), neonMat);
+            stripRight.position.set(roomSize / 2 - 0.18, 0.08, 0);
+            scene.add(stripRight);
+
+            // Oberer Deckenkranz
+            const ceilingRim = new THREE.Mesh(
+                new THREE.RingGeometry(4.2, 4.4, 64),
+                new THREE.MeshBasicMaterial({ color: 0x60a5fa, side: THREE.DoubleSide })
+            );
+            ceilingRim.rotation.x = Math.PI / 2;
+            ceilingRim.position.set(0, 4.4, 0);
+            scene.add(ceilingRim);
+        }
+
+        /**
+         * Hilfsfunktion zum Erstellen eines Podests
+         */
+        function createPedestal(x, z, height = 0.9, radius = 0.65) {
+            const group = new THREE.Group();
+            group.position.set(x, 0, z);
+
+            // Hauptkörper des Podests
+            const bodyGeo = new THREE.CylinderGeometry(radius, radius * 1.05, height, 32);
+            const bodyMat = new THREE.MeshStandardMaterial({
+                color: 0x334155,
+                roughness: 0.4,
+                metalness: 0.3
+            });
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = height / 2;
+            body.castShadow = true;
+            body.receiveShadow = true;
+            group.add(body);
+
+            // Leuchtring am oberen Rand des Podests
+            const ringGeo = new THREE.TorusGeometry(radius * 0.98, 0.015, 16, 48);
+            const ringMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            ring.rotation.x = Math.PI / 2;
+            ring.position.y = height + 0.005;
+            group.add(ring);
+
+            scene.add(group);
+            return height;
+        }
+
+        /**
+         * Platziert die geometrischen Körper (Würfel, Kugel, Zylinder, Torus, Kegel) auf Podesten
+         */
+        function buildExhibits() {
+            // 1. ZENTRALES PODEST: Schwebender & rotierender Torus-Knoten / Torus
+            const centerH = createPedestal(0, -1.2, 0.95, 0.85);
+            const torusGeo = new THREE.TorusGeometry(0.45, 0.14, 24, 64);
+            const torusMat = new THREE.MeshStandardMaterial({
+                color: 0x38bdf8,
+                roughness: 0.15,
+                metalness: 0.85,
+                emissive: 0x0284c7,
+                emissiveIntensity: 0.25
+            });
+            const torusMesh = new THREE.Mesh(torusGeo, torusMat);
+            torusMesh.position.set(0, centerH + 0.75, -1.2);
+            torusMesh.castShadow = true;
+            torusMesh.receiveShadow = true;
+            scene.add(torusMesh);
+            interactiveMeshes.push(torusMesh);
+
+            animatedObjects.push({
+                mesh: torusMesh,
+                baseY: centerH + 0.75,
+                speedY: 0.8,
+                speedX: 0.4,
+                floatAmp: 0.08,
+                floatSpeed: 2.0,
+                phase: 0
+            });
+
+            // 2. LINKS VORNE: Metallischer Würfel (Cube)
+            const cubeH = createPedestal(-2.6, 0.5, 0.85, 0.6);
+            const cubeGeo = new THREE.BoxGeometry(0.65, 0.65, 0.65);
+            const cubeMat = new THREE.MeshStandardMaterial({
+                color: 0xf43f5e,
+                roughness: 0.25,
+                metalness: 0.5
+            });
+            const cubeMesh = new THREE.Mesh(cubeGeo, cubeMat);
+            cubeMesh.position.set(-2.6, cubeH + 0.55, 0.5);
+            cubeMesh.castShadow = true;
+            cubeMesh.receiveShadow = true;
+            scene.add(cubeMesh);
+            interactiveMeshes.push(cubeMesh);
+
+            animatedObjects.push({
+                mesh: cubeMesh,
+                baseY: cubeH + 0.55,
+                speedY: 0.45,
+                speedX: 0.2,
+                floatAmp: 0.04,
+                floatSpeed: 1.5,
+                phase: 1.2
+            });
+
+            // 3. RECHTS VORNE: Hochglänzende Kugel (Sphere)
+            const sphereH = createPedestal(2.6, 0.5, 0.85, 0.6);
+            const sphereGeo = new THREE.SphereGeometry(0.42, 48, 48);
+            const sphereMat = new THREE.MeshPhysicalMaterial({
+                color: 0x10b981,
+                roughness: 0.1,
+                metalness: 0.2,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.1
+            });
+            const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+            sphereMesh.position.set(2.6, sphereH + 0.55, 0.5);
+            sphereMesh.castShadow = true;
+            sphereMesh.receiveShadow = true;
+            scene.add(sphereMesh);
+            interactiveMeshes.push(sphereMesh);
+
+            animatedObjects.push({
+                mesh: sphereMesh,
+                baseY: sphereH + 0.55,
+                speedY: 0.3,
+                speedX: 0,
+                floatAmp: 0.06,
+                floatSpeed: 1.8,
+                phase: 2.4
+            });
+
+            // 4. LINKS HINTEN: Goldener Zylinder (Cylinder)
+            const cylH = createPedestal(-2.8, -3.2, 0.9, 0.6);
+            const cylGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.75, 36);
+            const cylMat = new THREE.MeshStandardMaterial({
+                color: 0xf59e0b,
+                roughness: 0.2,
+                metalness: 0.8
+            });
+            const cylMesh = new THREE.Mesh(cylGeo, cylMat);
+            cylMesh.position.set(-2.8, cylH + 0.52, -3.2);
+            cylMesh.castShadow = true;
+            cylMesh.receiveShadow = true;
+            scene.add(cylMesh);
+            interactiveMeshes.push(cylMesh);
+
+            animatedObjects.push({
+                mesh: cylMesh,
+                baseY: cylH + 0.52,
+                speedY: -0.5,
+                speedX: 0.15,
+                floatAmp: 0.05,
+                floatSpeed: 1.6,
+                phase: 3.6
+            });
+
+            // 5. RECHTS HINTEN: Violetter Kegel (Cone)
+            const coneH = createPedestal(2.8, -3.2, 0.9, 0.6);
+            const coneGeo = new THREE.ConeGeometry(0.42, 0.85, 36);
+            const coneMat = new THREE.MeshStandardMaterial({
+                color: 0xa855f7,
+                roughness: 0.3,
+                metalness: 0.45
+            });
+            const coneMesh = new THREE.Mesh(coneGeo, coneMat);
+            coneMesh.position.set(2.8, coneH + 0.55, -3.2);
+            coneMesh.castShadow = true;
+            coneMesh.receiveShadow = true;
+            scene.add(coneMesh);
+            interactiveMeshes.push(coneMesh);
+
+            animatedObjects.push({
+                mesh: coneMesh,
+                baseY: coneH + 0.55,
+                speedY: 0.6,
+                speedX: 0,
+                floatAmp: 0.05,
+                floatSpeed: 2.2,
+                phase: 4.8
+            });
+        }
+
+        /**
+         * Konfiguriert VR-Controller inkl. Zielstrahlen (Laser-Pointer) & 3D-Controller-Modellen
+         */
+        function setupVRControllers() {
+            const controllerModelFactory = new XRControllerModelFactory();
+
+            // Laserstrahl-Geometrie für beide Controller
+            const lineGeo = new THREE.BufferGeometry().setFromPoints([
+                new THREE.Vector3(0, 0, 0),
+                new THREE.Vector3(0, 0, -4)
+            ]);
+            const lineMat = new THREE.LineBasicMaterial({
+                color: 0x38bdf8,
+                linewidth: 2
+            });
+
+            for (let i = 0; i < 2; i++) {
+                const controller = renderer.xr.getController(i);
+
+                // Strahl hinzufügen
+                const line = new THREE.Line(lineGeo, lineMat.clone());
+                line.name = 'ray';
+                line.scale.z = 1;
+                controller.add(line);
+
+                // Kleiner Leuchtpunkt am Anfang des Strahls
+                const tip = new THREE.Mesh(
+                    new THREE.SphereGeometry(0.012, 12, 12),
+                    new THREE.MeshBasicMaterial({ color: 0xffffff })
+                );
+                controller.add(tip);
+
+                // Interaktion beim Drücken des VR-Triggers (Farbwechsel der anvisierten Form)
+                controller.addEventListener('selectstart', () => {
+                    line.material.color.setHex(0xf43f5e);
+                    checkControllerIntersection(controller);
+                });
+                controller.addEventListener('selectend', () => {
+                    line.material.color.setHex(0x38bdf8);
+                });
+
+                scene.add(controller);
+                controllers.push(controller);
+
+                // Physisches 3D-Modell des VR-Controllers
+                const grip = renderer.xr.getControllerGrip(i);
+                grip.add(controllerModelFactory.createControllerModel(grip));
+                scene.add(grip);
+                controllerGrips.push(grip);
+            }
+        }
+
+        /**
+         * Prüft per Raycasting, ob ein VR-Controller auf ein Exponat zeigt, und wechselt dessen Farbe
+         */
+        function checkControllerIntersection(controller) {
+            const tempMatrix = new THREE.Matrix4();
+            tempMatrix.identity().extractRotation(controller.matrixWorld);
+
+            const raycaster = new THREE.Raycaster();
+            raycaster.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+            raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
+
+            const intersects = raycaster.intersectObjects(interactiveMeshes, false);
+            if (intersects.length > 0) {
+                const hitMesh = intersects[0].object;
+                hitMesh.material.color.setHSL(Math.random(), 0.75, 0.55);
+            }
+        }
+
+        /**
+         * Desktop-Tastatursteuerung (WASD / Pfeiltasten) für freies Bewegen im Raum
+         */
+        function updateDesktopMovement(delta) {
+            // Im aktiven VR-Modus übernimmt das Headset die Position
+            if (renderer.xr.isPresenting) return;
+
+            const moveSpeed = 3.5 * delta;
+            const forward = new THREE.Vector3();
+            camera.getWorldDirection(forward);
+            forward.y = 0;
+            forward.normalize();
+
+            const right = new THREE.Vector3();
+            right.crossVectors(forward, camera.up).normalize();
+
+            const movement = new THREE.Vector3();
+            if (moveState.forward) movement.add(forward);
+            if (moveState.backward) movement.sub(forward);
+            if (moveState.right) movement.add(right);
+            if (moveState.left) movement.sub(right);
+
+            if (movement.lengthSq() > 0) {
+                movement.normalize().multiplyScalar(moveSpeed);
+                camera.position.add(movement);
+                controls.target.add(movement);
+
+                // Begrenzung innerhalb der Raumwände (-6m bis +6m)
+                camera.position.x = THREE.MathUtils.clamp(camera.position.x, -5.8, 5.8);
+                camera.position.z = THREE.MathUtils.clamp(camera.position.z, -5.8, 5.8);
+            }
+        }
+
+        /**
+         * Haupt-Animations- und Renderschleife
+         */
+        function animate() {
+            const delta = clock.getDelta();
+            const elapsed = clock.getElapsedTime();
+
+            // Exponate sanft schweben und rotieren lassen
+            for (const item of animatedObjects) {
+                item.mesh.rotation.y += item.speedY * delta;
+                item.mesh.rotation.x += item.speedX * delta;
+                item.mesh.position.y = item.baseY + Math.sin(elapsed * item.floatSpeed + item.phase) * item.floatAmp;
+            }
+
+            // Desktop-Bewegung und OrbitControls aktualisieren
+            updateDesktopMovement(delta);
+            if (!renderer.xr.isPresenting) {
+                controls.update();
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        /**
+         * Event-Listener für Fenstergröße, Tastatur, Mausklick und UI
+         */
+        function setupEventListeners() {
+            // Responsive Anpassung bei Fenstergröße-Änderung
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            // Tastatur-Steuerung (WASD & Pfeiltasten)
+            window.addEventListener('keydown', (e) => {
+                switch (e.code) {
+                    case 'KeyW':
+                    case 'ArrowUp':
+                        moveState.forward = true;
+                        break;
+                    case 'KeyS':
+                    case 'ArrowDown':
+                        moveState.backward = true;
+                        break;
+                    case 'KeyA':
+                    case 'ArrowLeft':
+                        moveState.left = true;
+                        break;
+                    case 'KeyD':
+                    case 'ArrowRight':
+                        moveState.right = true;
+                        break;
+                }
+            });
+
+            window.addEventListener('keyup', (e) => {
+                switch (e.code) {
+                    case 'KeyW':
+                    case 'ArrowUp':
+                        moveState.forward = false;
+                        break;
+                    case 'KeyS':
+                    case 'ArrowDown':
+                        moveState.backward = false;
+                        break;
+                    case 'KeyA':
+                    case 'ArrowLeft':
+                        moveState.left = false;
+                        break;
+                    case 'KeyD':
+                    case 'ArrowRight':
+                        moveState.right = false;
+                        break;
+                }
+            });
+
+            // Desktop-Klick auf eine Form wechselt ebenfalls deren Farbe
+            const raycaster = new THREE.Raycaster();
+            const pointer = new THREE.Vector2();
+            renderer.domElement.addEventListener('pointerdown', (event) => {
+                if (renderer.xr.isPresenting) return;
+                pointer.x = (event.clientX / window.innerWidth) * 2 - 1;
+                pointer.y = -(event.clientY / window.innerHeight) * 2 + 1;
+                raycaster.setFromCamera(pointer, camera);
+
+                const intersects = raycaster.intersectObjects(interactiveMeshes, false);
+                if (intersects.length > 0) {
+                    intersects[0].object.material.color.setHSL(Math.random(), 0.75, 0.55);
+                }
+            });
+
+            // UI-Overlay ein-/ausblenden
+            const uiOverlay = document.getElementById('ui-overlay');
+            const toggleBtn = document.getElementById('toggle-ui-btn');
+            const showBtn = document.getElementById('show-ui-btn');
+
+            toggleBtn.addEventListener('click', () => {
+                uiOverlay.classList.add('hidden');
+                showBtn.classList.remove('hidden');
+            });
+
+            showBtn.addEventListener('click', () => {
+                uiOverlay.classList.remove('hidden');
+                showBtn.classList.add('hidden');
+            });
+        }
+
+        function showStatus(msg) {
+            const box = document.getElementById('status-message');
+            if (box) {
+                box.textContent = msg;
+                box.classList.remove('hidden');
+            }
+        }
+
+        // Anwendung nach dem Laden des Fensters starten
+        window.addEventListener('load', init);
+    </script>
+</body>
+</html>
